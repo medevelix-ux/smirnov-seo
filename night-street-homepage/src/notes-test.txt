@@ -1,0 +1,15 @@
+const notes=async()=>{
+for(const width of [1440,360]){
+await page.setViewportSize({width,height:800});await page.goto(url);
+async function check(group){
+for(const note of await group.all()){
+assert(!await note.evaluate(e=>e.open));
+await note.locator('summary').focus();await page.keyboard.press('Enter');
+assert(await note.evaluate(e=>e.open&&e.querySelectorAll('p').length===2&&e.scrollWidth<=e.clientWidth+1&&document.body.scrollWidth<=innerWidth));
+await page.keyboard.press('Space');assert(!await note.evaluate(e=>e.open));
+}}
+assert.equal(await page.locator('.rationale').count(),11);await check(page.locator('.rationale'));
+for(const a of ['quiz','brief']){await click('#estimate [data-action='+a+']');assert.equal(await page.locator('dialog .rationale').count(),1);await check(page.locator('dialog .rationale'));await page.keyboard.press('Escape')}
+console.log('13 notes OK',width)
+}}
+await notes();
