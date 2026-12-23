@@ -24,7 +24,7 @@ const db=await new Response(new Blob([Uint8Array.from(atob(pageData),c=>c.charCo
 let navigationId=0
 async function navigate(){
   let current=++navigationId
-  const [type,num]=location.hash.slice(1).split('/')
+  const [type,num]=location.hash.slice(1).split('?')[0].split('/')
   const key=type==='product'?pagekeys[+num]||'product':type==='catalog'?catkeys[+num]||'catalog':'home'
   const needCatalog=type==='catalog'||type==='buy'||type==='article'
   const files=new Set([...deps[key],...(needCatalog?deps.catalog:[])])
@@ -38,6 +38,271 @@ async function navigate(){
   finally{if(current===navigationId)document.body.style.cursor=''}
 }
 
+
+
+// Article variants share articleHTML and use the same feature registry for comparison and annotation.
+const Ekeys=['original','basic','advanced','maximum'], Enames=['Исходный','Базовый','Расширенный','Максимальный']
+const Eroutes={experts:'Все эксперты',expert:'Профиль специалиста','editorial-policy':'Редакционная политика','medical-review':'Как мы проверяем медицинские материалы','expert-council':'Экспертный совет','research-policy':'Принципы работы с научными источниками'}
+const Egroup=['Авторство','Медицинское рецензирование','Доказательная база','Экспертный контент','Прозрачность редакции','Профили специалистов','Дополнительные материалы','Обратная связь']
+const Efeatures=[
+['by',0,1,'Автор и квалификация','Роль и биография помогают оценить компетенцию автора.','Экспертность','Автор, редактор',1],
+['edit',0,2,'Медицинский редактор','Виден ответственный за точность формулировок.','Доверие','Медредактор'],
+['team',0,3,'Соавтор и вклад команды','Читатель видит границы ответственности участников.','Опыт','Диетолог, врач, редактор'],
+['review',1,1,'Рецензент и дата','Пользователь знает, кому поручена проверка.','Доверие','Врач-рецензент'],
+['status',1,2,'Статус и порядок проверки','Видны этапы и глубина рецензирования.','Доверие','Редакция и врач'],
+['guides',2,1,'Клинические рекомендации','Сноски ведут к рекомендациям и первичным данным.','Авторитетность','Медицинский автор',0],
+['refs',2,2,'Библиография и обратные ссылки','Читатель может проверить вывод и вернуться к абзацу.','Авторитетность','Научный редактор'],
+['study',2,3,'Разбор исследования','Результаты отделены от ограничений выборки.','Экспертность','Врач и научный редактор'],
+['views',3,2,'Экспертные комментарии','Примеры уточняют, как применять информацию.','Опыт','Гастроэнтеролог',1],
+['case',3,3,'Учебный случай','Разбор ошибки показывает ход рассуждений специалиста.','Опыт','Практикующий врач'],
+['policy',4,1,'Политика и коммерческий интерес','Каталог отделён от медицинских рекомендаций.','Доверие','Издатель и редакция'],
+['history',4,2,'История изменений','Понятно, когда и почему пересматривался текст.','Доверие','Ответственный редактор'],
+['board',4,3,'Совет и отбор источников','Описаны критерии выбора публикаций.','Авторитетность','Экспертный совет'],
+['people',5,1,'Персональные страницы','Читатель может проверить сведения об участниках.','Экспертность','Редактор профилей',1],
+['career',5,2,'Квалификация и портфолио','Профессиональный путь и разные роли помогают понять квалификацию.','Опыт','Специалисты и редакция'],
+['science',5,3,'Научная и публичная деятельность','Публикации и выступления собраны по направлениям.','Авторитетность','Научный редактор'],
+['film',6,3,'Видеоблок с расшифровкой','Сценарий доступен также в текстовом виде.','Опыт','Врач, видеоредактор'],
+['files',6,3,'Печатные материалы','Памятками можно воспользоваться на приёме.','Опыт','Врач и дизайнер'],
+['quote',6,3,'Цитирование','Готовая ссылка сохраняет авторство и версию.','Авторитетность','Редактор'],
+['rate',7,0,'Оценка полезности','Помогает выбрать темы для уточнения.','Доверие','Редактор',2],
+['error',7,2,'Сообщение об ошибке','Читатель может указать неточность.','Доверие','Редактор обратной связи'],
+['ask',7,3,'Вопросы врачу','Общие вопросы дополняют основной материал.','Экспертность','Врач и модератор']
+].map(([id,g,min,title,why,aspect,cost,base=0])=>({id,g,min,title,why,aspect,cost,base}))
+let EL=2, Ehide=false,Eglow=false,Erole='author',Epos=null
+const Ef=id=>Efeatures.find(x=>x.id===id),Ehas=id=>EL>=Ef(id).min
+function Epick(){
+ let value=new URLSearchParams(location.hash.split('?')[1]||'').get('eeat')
+ try{if(!Ekeys.includes(value))value=localStorage.getItem('daigo.eeat')}catch{}
+ EL=Ekeys.includes(value)?Ekeys.indexOf(value):2
+ try{localStorage.setItem('daigo.eeat',Ekeys[EL])}catch{}
+}
+const Eurl=(path='article',lev=EL)=>'#'+path+'?eeat='+Ekeys[lev], Ehref=(path,t)=>`<a href="${Eurl(path)}">${t}</a>`
+const Ebtn=(a,t)=>`<button type="button" data-ec="${a}">${t}</button>`
+const Edemo='Демонстрация · Профили, комментарии и даты проверки условны. Врач материал не проверял.'
+function Epanel(){
+ if(page!=='article')return ''
+ return `<div class="ep">${Ehide?Ebtn('hide','Показать панель E-E-A-T · '+Enames[EL]):`<div class="ep-line"><strong>Уровень проработки E-E-A-T</strong><div role="group" aria-label="Уровень проработки E-E-A-T">${Enames.map((n,i)=>`<button data-ec="level:${i}" aria-pressed="${i===EL}">${n}</button>`).join('')}</div></div><div class="ep-actions"><label><input type="checkbox" data-ec="glow" ${Eglow?'checked':''}> Подсветить изменения</label>${Ebtn('info','Что изменилось')}${Ebtn('compare','Сравнить версии')}${Ebtn('link','Скопировать ссылку на версию')}${Ebtn('hide','Скрыть панель')}</div>`}</div>`
+}
+const Estages=[
+['Сохранён исходный макет для сравнения.','Автор макета','Минимальная','Проверять ссылки и актуальность текста.','Нет отдельного рецензирования.'],
+['Краткое авторство и отдельная медицинская проверка.','Автор и профильный врач','Невысокая','Сверять рекомендации при изменении источников.','Нет истории правок и подробного разбора данных.'],
+['Редактор и практикующий врач поясняют спорные вопросы.','Автор, медредактор, врач-рецензент','Средняя','Вести журнал правок, обновлять профили и разбирать замечания.','Нет отдельного разбора исследований и мультимедиа.'],
+['Команда специалистов готовит исследовательские и практические материалы.','Врач-автор, диетолог, медредактор, рецензент','Высокая','Пересматривать литературу, обновлять файлы и модерировать вопросы.','Потребуется постоянное участие специалистов и производство видео.']]
+function Ecompare(){
+ show('Сравнить версии',`<div class="ex"><p>✓ Есть · ◐ Частично · — Нет. Сравниваем возможности макета, включая демонстрационные блоки.</p><div class="ex-scroll" tabindex="0"><table><thead><tr><th>Элемент страницы</th>${Enames.map(n=>`<th>${n}</th>`).join('')}</tr></thead><tbody>${Egroup.map((g,i)=>`<tr><th colspan="5">${g}</th></tr>${Efeatures.filter(f=>f.g===i).map(f=>`<tr><td>${f.title}</td>${Ekeys.map((k,j)=>`<td class="${EL===j?'ep-now':''}">${j>=f.min?'✓':!j&&f.base?'◐':'—'}</td>`).join('')}</tr>`).join('')}`).join('')}</tbody></table></div></div>`,true)
+}
+function Einfo(){
+ const [intro,staff,work,care,limit]=Estages[EL]
+ show('Что изменилось · '+Enames[EL],`<div class="ex"><p>${intro}</p><ul>${Efeatures.filter(f=>f.min===EL).map(f=>`<li><b>${f.title}.</b> ${f.why}</li>`).join('')}</ul><p><b>Команда</b> · ${staff}</p><p><b>Трудоёмкость</b> · ${work}</p><p><b>Поддержка</b> · ${care}</p><p><b>Ограничения</b> · ${limit}</p>${Ebtn('schema','Пример JSON-LD')}</div>`)
+}
+const Ea={
+ author:['Анна Александровна Иванова','Гастроэнтеролог','Автор','15','Гастрит и питание','Подготовка текста и разбор симптомов'],
+ reviewer:['Михаил Олегович Лавров','Врач-гастроэнтеролог, к. м. н.','Рецензент','18','Язвенная болезнь','Клиническое рецензирование'],
+ editor:['Елена Викторовна Лескова','Медицинский редактор','Редактор','11','Доказательная медицина','Медицинское редактирование и проверка источников'],
+ coauthor:['Ольга Ильинична Кедрова','Врач-диетолог','Соавтор','12','Диетология','Разработка примеров питания']}
+const Eroles=()=>['author','reviewer',...(Ehas('edit')?['editor']:[]),...(Ehas('team')?['coauthor']:[])]
+function Eface(k){return k==='author'?`<img class="eface" src="${pics.doctor}" alt="">`:`<span aria-hidden="true" class="eface e-${k}">${Ea[k][0].split(' ').filter((_,i)=>i!==1).map(s=>s[0]).join('')}</span>`}
+function Eperson(k,full=false){
+ let [n,job,r,y,topic,task]=Ea[k]
+ return `<div class="eperson">${k==='reviewer'&&!full&&!Ehas('status')?'':Eface(k)}<div><small>${r}</small>${Ehref('expert/'+k,n)}<span>${job}${Ehas('edit')||full?' · стаж '+y+' лет':''}</span>${full?`<p>${task}. Специализация — ${topic.toLowerCase()}.</p>`:k==='author'?'<small>Кандидат медицинских наук</small>':''}</div></div>`
+}
+const Emark=(id,s,tag='div')=>Ehas(id)?`<${tag} data-ef="${id}">${s}</${tag}>`:''
+const Edisc=`<small class="edemo">${Edemo}</small>`
+function Ehead(){
+ return `<div class="ex ehead">${Edisc}<div class="epair">${Emark('by',Eperson('author'))}${Emark('review',Eperson('reviewer'))}</div>
+ ${Emark('edit','Медицинский редактор · '+Ehref('expert/editor',Ea.editor[0]))}
+ ${Emark('team',`<details><summary>Команда и вклад специалистов · 4 участника</summary>${Eroles().map(k=>Eperson(k,true)).join('')}</details>`)}
+ <div class="edates">Опубликовано 19.12.2023 · Обновлено 23.12.2026 · <span id="dg-time"></span></div>
+ <div data-ef="${Ehas('status')?'status':'review'}">${Ehas('status')?'<span class="etag">Образец статуса · проверено врачом</span>':'Дата проверки · образец'} 23.12.2026 ${Ehas('status')?Ehref('medical-review','Как мы проверяем материалы'):''}</div></div>`
+}
+function Ecomment(i){
+ const [title,body]=[['Комментарий гастроэнтеролога','Для беседы полезнее конкретный пример обеда, чем пометка «питался правильно». Вспомните, что изменилось по сравнению с обычным днём.'],['Распространённое заблуждение','Две похожие упаковки не означают одинаковые правила приёма. Принесите на консультацию инструкции ко всем назначенным препаратам и отметьте места, которые кажутся противоречивыми.'],['Мнение медицинского рецензента','Разделите вопросы на две группы. Первая — что делать, если самочувствие изменится. Вторая — как и когда оценить результат курса, даже если жалоб больше нет.']][i]
+ return Emark('views',`<div class="ex einsight"><strong>${title}</strong><p>${body}</p>${Eperson(i?'reviewer':'author')}</div>`)
+}
+const Epm='https://pubmed.ncbi.nlm.nih.gov/'
+const Estudy=`<h2>Что говорят исследования</h2><p><b>Choi I. J. и соавторы, 2020.</b> Family History of Gastric Cancer and Helicobacter pylori Treatment.</p><p>В одноцентровом двойном слепом рандомизированном исследовании изучали риск рака желудка у людей с H. pylori, у которых близкий родственник первой степени перенёс рак желудка.</p><p>При медиане наблюдения 9,2 года рак желудка выявили у 10 участников группы лечения (1,2%) и 23 участников группы плацебо (2,7%). <a href="${Epm}31995688/">Оригинал исследования ↗</a></p><p><b>Ограничения.</b> Изучалась группа с семейным риском в одном центре. Состав меню не сравнивали.</p><p><b>Комментарий рецензента · пример.</b> Переносить эти цифры на свой личный риск или на эффект отдельного блюда нельзя.</p><h3>Что известно и что пока не доказано</h3><p>Существуют схемы медикаментозного лечения инфекции. Это исследование не доказывает, что какой-либо рацион или БАД может заменить терапию.</p>`
+const Ecase=`<div class="einsight"><small>Учебная ситуация · вымышленный пример</small><h3>Пример из клинической практики</h3><p>Человек заметил тяжесть после обеда и сразу исключил хлеб, молоко и свежие овощи.</p><p><b>Ошибка.</b> Одновременно изменились несколько условий, в том числе размер порции.</p><p><b>Комментарий специалиста.</b> Сравните записи за разные дни. Что менялось кроме состава еды? Обсудите наблюдения с врачом.</p><b>Вывод.</b> Совпадение по времени ещё не указывает на причину.</div>`
+const Escript=['Запишите, когда вы ели и что входило в блюдо.','Отдельно отметьте, когда появились ощущения и сколько они длились.','Возьмите записи на приём и спросите, что стоит уточнить.']
+function Efilm(){return `<div class="efilm">${Eface('author')}<div><small>Демо видеоблока · 00:15 · без записи врача</small><h3>Как подготовить дневник к приёму</h3>${Ehref('expert/author',Ea.author[0])}<p>${Ebtn('play','▶ Воспроизвести демо')}</p></div></div><details><summary>Текстовая расшифровка сценария</summary><p>${Escript.join(' ')}</p></details>`}
+
+const Efiles=[['Дневник питания','Заполняйте по одной строке после каждого приёма пищи.','Время','Блюдо и состав','Размер порции','Заметки'],['Вопросы к врачу','Отметьте вопросы, которые хотите обсудить. Запишите ответы на приёме.','Как принимать лекарства относительно еды?','Какие ограничения относятся ко мне?','Когда нужен контрольный тест?','Что делать при изменении самочувствия?'],['Таблица наблюдений за самочувствием','Записывайте наблюдения отдельно от предположений о причинах.','Дата и время','Ощущения','Длительность','Что менялось']]
+function Eprint(i){
+ const [t,p,...fields]=Efiles[i]
+ return `<!doctype html><html lang="ru"><meta charset="utf-8"><title>${t}</title><style>body{font:17px/1.5 Arial;margin:5%;color:#163456}table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{padding:8px;border:1px solid #9faec1;height:44px;overflow-wrap:anywhere}p{margin:18px 0}article{border-bottom:1px solid #999;height:120px}@media print{button{display:none}}</style><body>Daigo · Материал для печати<h1>${t}</h1><p>${p}</p>${i===1?fields.map(x=>`<article>□ ${x}</article>`).join(''):`<table><tr>${fields.map(x=>`<th>${x}</th>`).join('')}</tr>${'<tr><td></td><td></td><td></td><td></td></tr>'.repeat(10)}</table>`}<p>Демонстрационная памятка. Не заменяет консультацию врача.</p><button onclick="window.print()">Печать</button></body></html>`
+}
+function Etools(){return `<h2>Полезные материалы</h2>${Efiles.map(([t],i)=>`<div class="efile"><b>${t}</b>${Ebtn('view:'+i,'Посмотреть')}${Ebtn('save:'+i,'Скачать HTML')}</div>`).join('')}`}
+function Equestions(){return `<h2>Вопросы врачу</h2><small>Учебные ответы · без индивидуальных консультаций</small>${[['Нужно ли записывать перекусы?','Да, если хотите обсудить полный распорядок дня. Добавьте напитки и примерное время.'],['Что взять с собой на повторный приём?','Подготовьте предыдущие назначения, заключения и список вопросов, которые возникли за время курса.']].map(([q,a])=>`<details><summary>${q}</summary><p>${a}</p>${Eperson('reviewer')}<small>Пример ответа от 23.12.2026</small></details>`).join('')}${Ebtn('ask','Задать вопрос')}`}
+function Eend(){
+ return `<div class="ex">
+ ${Emark('history',`<details><summary>История изменений статьи</summary><p>19.12.2023 · Публикация оригинала Daigo.</p><p>23.12.2026 · В макет добавлены таблица замен, примеры меню и источники. Уточнены формулировки об ограничениях рациона.</p><p>Повторная медицинская проверка · образец этапа, ожидает рецензента.</p></details>`)}
+ ${Emark('quote',Ebtn('cite','Цитировать статью'))}
+ ${Emark('people',`<h2>Кто подготовил материал</h2>${Edisc}${Eroles().map(k=>Eperson(k,true)).join('')}${Ehref('expert/author','Другие материалы автора')} · ${Ehref('experts','Все эксперты')}`)}
+ ${Emark('policy',`<p><b>Коммерческий интерес.</b> Daigo продаёт продукцию из каталога. Сведения о товарах размещены отдельно от текста статьи. Участие специалистов в работе с брендом показано условно.</p>${Ehref('editorial-policy','Редакционная политика')}`)}
+ ${Emark('career',`<p>${Ehref('experts','Квалификация и опыт специалистов')} · ${Ehref('medical-review','Порядок медицинской проверки')}</p>`)}
+ ${Emark('error',Ebtn('error','Сообщить об ошибке'))}
+ ${Emark('board',`<p>${Ehref('expert-council','Экспертный совет')} · ${Ehref('research-policy','Как выбираем научные источники')}</p>`)}
+ ${Emark('science',Ehref('expert/author','Научная деятельность автора'))}</div>`
+}
+function Earticle(){
+ if(!EL)return
+ const root=$('.dg-article'),at=(s,h,where='beforebegin')=>root.querySelector(s).insertAdjacentHTML(where,h)
+ $('.dg-meta').remove();$('.dg-by').outerHTML=Ehead()
+ $('.dg-expert').outerHTML=Ecomment(0)
+ at('[data-part="8"]',Ecomment(1));at('[data-part="9"]',Ecomment(2))
+ at('[data-part="4"]',Emark('film',Efilm())+Emark('case',Ecase))
+ at('[data-part="11"]',Emark('files',Etools()))
+ at('[data-part="13"]',Emark('study',Estudy))
+ at('[data-part="14"]',Emark('ask',Equestions()))
+ $('.dg-author').outerHTML=Eend()
+ $('.dg-item').remove();root.querySelector('.dg-text').classList.add('ex-body')
+ const goods=$('.dg-goods');root.append(goods);goods.classList.add('ecommercial')
+ goods.insertAdjacentHTML('afterbegin','<small>Коммерческий раздел · Каталог</small>')
+ const refs=$('.dg-refs')
+ refs.insertAdjacentHTML('beforeend',`<li data-ef="guides" data-part="ref-7" tabindex="-1"><a href="${Epm}39626064/">ACG Clinical Guideline: Treatment of Helicobacter pylori Infection ↗</a></li><li data-part="ref-8" tabindex="-1"><a href="${Epm}31995688/">Choi I. J. и соавт. Family History of Gastric Cancer and Helicobacter pylori Treatment ↗</a></li>`)
+ at('[data-part="8"] + p',' <sup><button data-read="ref-7">[7]</button></sup>','beforeend')
+ at('[data-part="2"] + p',' <sup><button data-read="ref-8">[8]</button></sup>','beforeend')
+ if(Ehas('refs')){
+ refs.dataset.ef='refs'
+ const meta=['NIDDK · Справочный материал','NIDDK · Справочный материал','NIDDK · Питание и язвенная болезнь','NIDDK · Питание при гастрите','South Tees Hospitals NHS Foundation Trust · Памятка','CDC · Обзор для пациентов','Chey W. D. и соавт. · American Journal of Gastroenterology, 2024 · Клинические рекомендации · PMID 39626064 · DOI 10.14309/ajg.0000000000002968','Choi I. J. и соавт. · New England Journal of Medicine, 2020 · Рандомизированное исследование · PMID 31995688 · DOI 10.1056/NEJMoa1909666']
+ Array.from(refs.children).forEach((li,i)=>li.insertAdjacentHTML('beforeend',`<small>${meta[i]}</small>${Ebtn('backref:'+(i+1),'↑ К тексту')}`))
+ }
+ for(const [idx,title] of [['film','Как вести дневник'],['case','Учебный пример'],['files','Полезные материалы'],['study','Что говорят исследования'],['ask','Вопросы врачу']]){
+ const box=root.querySelector('[data-ef="'+idx+'"]');if(!box)continue
+ box.dataset.part=idx;box.tabIndex=-1
+ const prev=q('.dg-grid h2[data-part]',root).filter(h=>h.compareDocumentPosition(box)&4).pop()
+ for(const list of q('.dg-index>ol,.dg-side>ol',root)){
+ const li=list.querySelector('[data-read="'+prev.dataset.part+'"]').parentNode
+ if(!li.querySelector('details'))li.insertAdjacentHTML('beforeend','<details><summary>Подразделы</summary></details>')
+ li.querySelector('details').insertAdjacentHTML('beforeend',`<button data-read="${idx}">${title}</button>`)
+ }
+ }
+}
+const Epolicies={
+ 'editorial-policy':[['Цель публикации','Помочь читателю подготовить вопросы врачу. Медицинские выводы отделяем от описаний товаров.'],['Авторство и интересы','Указываем вклад каждого участника. Издатель продаёт продукцию Daigo. Перед работой специалист раскрывает финансовые связи.'],['Исправления','Редактор сверяет замечание с первоисточником и передаёт клинические правки врачу. Существенные изменения фиксируются в истории.']],
+ 'medical-review':[['1. Подготовка','Автор связывает утверждения с публикациями, редактор проверяет даты, выборку и терминологию.'],['2. Рецензирование','Профильный врач оценивает безопасность, противопоказания и соответствие выводов источникам. Спорные вопросы возвращаются автору.'],['3. Повторная проверка','После согласования правок указываются имя рецензента и дата. При изменении рекомендаций материал пересматривается.']],
+ 'research-policy':[['Приоритет источников','Сначала изучаем актуальные клинические рекомендации и систематические обзоры, затем оригинальные публикации.'],['Критическая оценка','Проверяем дизайн, размер и состав выборки, контрольную группу, ограничения и финансирование. Не переносим выводы на другие группы без обоснования.'],['Проверяемость','Указываем журнал, дату, ссылки на оригиналы и идентификаторы при наличии. Результаты отделяем от интерпретации.']],
+ 'expert-council':[['Задачи совета','Обсуждение разногласий, проверка конфликтов интересов и пересмотр статей после обновления рекомендаций.'],['Состав','Пример распределения ролей по направлениям работы.']]}
+const Elabels=['Авторские статьи','Проверенные материалы','Научные публикации','Выступления','Публикации в СМИ','Ответы на вопросы']
+function Eportfolio(k,i){
+ let [n,job,r,y,topic,task]=Ea[k]
+ const article=Ehref('article',articleTitle)
+ return [(k==='author'||k==='coauthor')?article:'Авторских статей пока нет.',k==='reviewer'?article:'Проверенных материалов пока нет.','Исследования и журнальные публикации · подтверждённых записей нет. В карточке публикации предусмотрены журнал, год и DOI.','Конференции, доклады и видеолекции · записи не предоставлены.','Интервью и экспертные комментарии · подтверждённых публикаций нет.',k==='reviewer'?Ebtn('answers','Вопросы читателей о дневнике и повторном приёме →'):'Ответов пока нет.'][i]
+}
+function Eprofile(k){
+ const [n,job,r,y,topic,task]=Ea[k],start=2026-Number(y),tab=k==='reviewer'?1:0
+ return `<div class="eprofile">${Eface(k)}<div><small>${r} · демонстрационный профиль</small><h1>${n}</h1>${job} · Стаж ${y} лет</div></div>
+ <p>${task}. Основное место работы — учебный центр «Пример». Направление работы — ${topic.toLowerCase()}. ${k==='editor'?'Редактирует просветительские статьи для пациентов.':'Консультирует взрослых и участвует в подготовке памяток для пациентов.'}</p>
+ <h2>Образование и квалификация</h2><p>${start-2} · Медицинский факультет, лечебное дело. ${start} · ${k==='editor'?'Подготовка по медицинской журналистике':'Ординатура по специальности «'+(k==='coauthor'?'Диетология':'Гастроэнтерология')+'»'}.</p>
+ ${Emark('career',`<details open><summary>Профессиональный путь</summary><p>${start}–2020 · Учебная клиника, подготовка материалов по направлению «${topic}». С 2020 · Центр «Пример», разработка образовательных программ для взрослых.</p><p>2021 · Дополнительное образование по оценке исследований. 2025 · Повышение квалификации по коммуникации с пациентами.</p><p>Аккредитация и членство в ассоциациях не подтверждены. Внешние профили не предоставлены.</p><div class="edocs">${['Диплом','Сертификат'].map(t=>Ebtn('doc:'+t,t+' · Образец')).join('')}</div></details>`)}
+ ${Emark('science',`<details><summary>Научная биография и сотрудничество</summary><p>Учебный пример научного направления — ${topic.toLowerCase()} и понятность рекомендаций для пациентов. Научные профили и профессиональные достижения не подтверждены.</p><p>Сотрудничество с Daigo в макете — ${task.toLowerCase()}. Образец даты обновления профиля · 23.12.2026.</p></details>`)}
+ <h2>Материалы специалиста</h2>
+ ${Ehas('career')?`<div class="etabs">${Elabels.slice(0,EL===3?6:2).map((t,i)=>`<button data-ec="tab:${i}" aria-pressed="${i===tab}">${i===0&&EL===2?'Авторские материалы':t}</button>`).join('')}</div>`:''}
+ <p id="eportfolio" aria-live="polite">${Eportfolio(k,tab)}</p>`
+}
+function Epage(){
+ let t=Eroutes[page]
+ return `<div class="dg-article ex epage">${Ehref('article','← Вернуться к статье')}${Edisc}${page==='expert'?Eprofile(Erole):`<h1>${t}</h1>${(Epolicies[page]||[]).map(([h,p])=>`<h2>${h}</h2><p>${p}</p>`).join('')}${['experts','expert-council'].includes(page)?Eroles().map(k=>Eperson(k,true)).join(''):''}`}<nav>${Object.entries(Eroutes).filter(([k])=>k!=='expert'&&k!==page&&(EL===3||!['expert-council','research-policy'].includes(k))).map(([k,t])=>Ehref(k,t)).join(' ')}${Ehref('article','К статье →')}</nav></div>`
+}
+
+function Eschema(){
+ const org='https://example.invalid/#organization',url='https://example.invalid/articles/diet',ref=k=>({'@id':k==='org'?org:url+'#'+k})
+ const graph=[{'@type':'Organization','@id':org},{'@type':'BreadcrumbList',...ref('crumbs'),itemListElement:[]},{'@type':'MedicalWebPage',...ref('page'),breadcrumb:ref('crumbs'),mainEntity:ref('article'),reviewedBy:EL?ref('reviewer'):undefined,lastReviewed:null},{'@type':['Article','BlogPosting'],...ref('article'),author:(EL===3?['author','coauthor']:['author']).map(ref),editor:EL>=2?ref('editor'):undefined,datePublished:'2023-12-19',dateModified:null,citation:q('.dg-refs a').map(a=>a.href),publisher:ref('org'),video:EL===3?ref('video'):undefined}]
+ for(const k of EL?Eroles():['author'])graph.push({'@type':'ProfilePage',...ref('profile-'+k),mainEntity:ref(k)},{'@type':'Person',...ref(k),name:null,sameAs:[],affiliation:ref('org'),worksFor:null,alumniOf:[],hasCredential:[],knowsAbout:[]})
+ if(EL===3)graph.push({'@type':'VideoObject',...ref('video'),contentUrl:null})
+ show('JSON-LD · схема для разработки','<p>Пример без публикации разметки. Пустые поля требуют подтверждения.</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>',true)
+ modal.querySelector('pre').textContent=JSON.stringify({'@context':'https://schema.org','@graph':graph},null,2)
+}
+function Ehighlight(){
+ const root=$('.dg-article');if(!root)return
+ q('.elabel',root).forEach(n=>n.remove())
+ for(let n of q('[data-ef]',root)){
+ const f=Ef(n.dataset.ef),on=!!(Eglow&&EL&&f.min===EL)
+ n.classList.toggle('eoutline',on)
+ if(on){
+ const b=document.createElement('button')
+ b.className='elabel';b.textContent=f.title;b.dataset.ec='hint:'+f.id
+ b.title=f.title+'. '+f.why+' '+f.aspect+' · '+f.cost
+ n.prepend(b)
+ }
+ }
+}
+function Eanchor(){
+ if(!$('.dg-article')||page!=='article')return
+ const y=$('#bar').offsetHeight+40
+ const a=q('.dg-article [data-part],.dg-article h1,.dg-cover,.dg-index,.dg-week,.dg-tags,.dg-author,.dg-bottom .ex,.dg-article [data-ef]').filter(n=>n.offsetHeight&&n.getBoundingClientRect().top<=y+180).sort((a,b)=>Math.abs(a.getBoundingClientRect().top-y)-Math.abs(b.getBoundingClientRect().top-y)).map(n=>[n.dataset.part?'[data-part="'+n.dataset.part+'"]':n.dataset.ef?'[data-ef="'+n.dataset.ef+'"]':n.matches('.dg-author,.dg-bottom .ex')?'.dg-bottom':n.tagName==='H1'?'h1':'.'+n.classList[0],n.getBoundingClientRect().top-y])
+ return {a,scroll:scrollY,open:$('.dg-index').open,faq:q('.dg-grid .dg-text>details').map(n=>n.open),day:$('.dg-week [aria-pressed=true]')?.dataset.day}
+}
+function Erestore(p){
+ if(!p||page!=='article')return
+ $('.dg-index').open=p.open
+ q('.dg-grid .dg-text>details').forEach((n,i)=>n.open=p.faq[i]||false)
+ if(p.day)$('[data-day="'+p.day+'"]')?.click()
+ if(p.scroll<8){scrollTo(0,0);return}
+ for(let [selector,delta] of p.a){
+ const n=$('.dg-article '+selector)
+ if(n&&n.offsetHeight){scrollBy(0,n.getBoundingClientRect().top-delta-$('#bar').offsetHeight-40);return}
+ }
+ scrollTo(0,p.scroll)
+}
+function Ecopy(t){
+ const fallback=()=>{show('Скопируйте текст','<textarea readonly style="width:100%;height:100px"></textarea>');const a=modal.querySelector('textarea');a.value=t;a.select()}
+ if(!navigator.clipboard)return fallback()
+ navigator.clipboard.writeText(t).then(()=>toast('Скопировано'),fallback)
+}
+function Eform(question){
+ show(question?'Задать вопрос':'Сообщить об ошибке',`<form class="ex" id="eform"><p>Демонстрация без отправки данных. Не указывайте личные сведения или информацию о здоровье. Форма не предназначена для консультаций.</p><label>${question?'Общий вопрос по статье':'Что нужно исправить?'}<textarea required maxlength="600" rows="5"></textarea></label><button>Отправить в деморежиме</button></form>`)
+ $('#eform').onsubmit=e=>{e.preventDefault();e.stopPropagation();if(!e.target.querySelector('textarea').value.trim())return toast('Введите текст');show('Готово · демонстрация','<p>Форма успешно заполнена. Сообщение не отправлено и не сохранено.</p>')}
+}
+let Ereturn={}, Eanswers=false
+document.addEventListener('click',function(e){
+ const b=e.target.closest('[data-ec]'),ref=e.target.closest('sup [data-read]')
+ if(ref)Ereturn[ref.dataset.read]=ref
+ if(!b)return
+ const [a,x]=b.dataset.ec.split(':'),i=+x
+ if(a==='level'&&i!==EL){
+ const p=Eanchor()
+ history.replaceState(null,'',Eurl('article',i));Epick()
+ const opened=$('.explain').open
+ render();$('.explain').open=opened;Erestore(p);$('[data-ec="level:'+x+'"]').focus({preventScroll:true})
+ }
+ if(a==='glow'){Eglow=b.checked;Ehighlight();if(!EL&&Eglow)toast('Исходная версия — точка сравнения')}
+ if(a==='hide'){const p=Eanchor();Ehide=!Ehide;bar();Erestore(p);window.dispatchEvent(new Event('resize'))}
+ if(a==='compare')Ecompare()
+ if(a==='info')Einfo()
+ if(a==='schema')Eschema()
+ if(a==='hint'){const f=Ef(x);show(f.title,`<p>${f.why}</p><p>${f.aspect} · ${f.cost}</p>`)}
+ const link=location.href.split('#')[0]+Eurl()
+ if(a==='link')Ecopy(link)
+ if(a==='cite'||a==='citation'){
+ const citation=Eroles().filter(k=>['author','coauthor'].includes(k)).map(k=>Ea[k][0]).join(', ')+'. '+articleTitle+'. Daigo, 19.12.2023. Демонстрационный макет, авторы вымышлены. '+link
+ if(a==='cite'){show('Цитировать статью','<p style="overflow-wrap:anywhere"></p>'+Ebtn('citation','Скопировать описание'));modal.querySelector('p').textContent=citation}else Ecopy(citation)
+ }
+ if(a==='error'||a==='ask')Eform(a==='ask')
+ if(a==='view'||a==='save'){
+ const u=URL.createObjectURL(new Blob([Eprint(i)],{type:'text/html;charset=utf-8'}))
+ const l=document.createElement('a');l.href=u;if(a==='save')l.download='daigo-'+['diary','questions','observations'][i]+'.html';else{l.target='_blank';l.rel='noopener'}l.click();setTimeout(()=>URL.revokeObjectURL(u),120000)
+ }
+ if(a==='tab'){
+ for(const v of q('.etabs button'))v.setAttribute('aria-pressed',String(v===b))
+ $('#eportfolio').innerHTML=Eportfolio(Erole,i)
+ }
+ if(a==='answers'){Eanswers=true;location.hash=Eurl()}
+ if(a==='doc')show(x,'<div style="padding:48px;border:2px solid #aac6ff;text-align:center">Образец · '+x+'<br>Место для подтверждённого документа</div>')
+ if(a==='backref'){
+ const el=Ereturn['ref-'+x]?.isConnected?Ereturn['ref-'+x]:$('sup [data-read="ref-'+x+'"]')
+ if(el?.closest('details'))el.closest('details').open=true;el?.focus({preventScroll:true});el?.scrollIntoView({block:'center'})
+ }
+ if(a==='play'){
+ show('Демонстрация · 15 секунд','<p>Текстовый сценарий без аудио и видеозаписи</p><p id="eframe" aria-live="polite"></p><progress max="15" value="0"></progress>')
+ const t=Date.now(),frame=$('#eframe');frame.textContent=Escript[0]
+ const timer=setInterval(()=>{let s=(Date.now()-t)/1000;if(!modal.open||!frame.isConnected||s>=15){clearInterval(timer);if(s>=15&&frame.isConnected){frame.textContent='Демонстрация завершена';modal.querySelector('progress').value=15}return}modal.querySelector('progress').value=s;frame.textContent=Escript[Math.floor(s/5)]},250)
+ }
+})
+document.addEventListener('keydown',e=>{
+ const b=e.target.closest('.ep [aria-pressed]');if(!b||!['ArrowRight','ArrowLeft','Home','End'].includes(e.key))return
+ e.preventDefault();const n=e.key==='Home'?0:e.key==='End'?3:(EL+(e.key==='ArrowRight'?1:3))%4
+ $('.ep [data-ec="level:'+n+'"]').click()
+})
 
 
 const articleTitle='Диета при инфекции Helicobacter pylori', articlePath='/articles/dieta-pri-infektsii-helicobacter-pylori'
@@ -189,7 +454,7 @@ function sync(){
  side.classList.toggle('dg-on',toc.getBoundingClientRect().bottom<=y)
  const active=Math.max(0,heads.findLastIndex(h=>h.getBoundingClientRect().top<=y+40))
  
- const current=q('h2[data-part],h3[data-part]',$('.dg-text')).filter(h=>h.getBoundingClientRect().top<=y+40).pop()?.dataset.part||'0'
+ const current=q('h2[data-part],h3[data-part],div[data-ef][data-part]',$('.dg-text')).filter(h=>h.getBoundingClientRect().top<=y+40).pop()?.dataset.part||'0'
  if(last!==current&&side.clientHeight){
  last=current
  for(let a of q('li>button',side)){
@@ -277,7 +542,7 @@ ${opt(`<section class="section"><h2>Маркетплейсы</h2><p>Поиск �
 let activeKey='',category=0,more=false,filter=new Set(),promoClosed=false,cookieClosed=false
 
 const pagekeys=['product','ten','lux','lotion','shampoo','dent','joint','derm','tamotsu','omega','ritual','reserve',...Array.from({length:13},(_,i)=>'item'+i)],catkeys=['catalog','gut','skin','teeth','bone','brain'],q=(s,e=document)=>[...e.querySelectorAll(s)],blobify=s=>s.replace(/res:(\d+)/g,(m,i)=>assets[i])
-let slugs=pagekeys.map(k=>db.routes[k].split('/').pop()),indexOf=a=>slugs.indexOf(a?.getAttribute('href')?.split('/').pop()),jump=n=>`data-k="${n}"`,wrap=(s,cl='',extra=false)=>`<div class="kf ${cl}" ${extra?'data-extra':''}>${s}</div>`,put=(el,where,s,cl='',extra=false)=>el?.insertAdjacentHTML(where,wrap(s,cl,extra)),bar=()=>{$('#bar').innerHTML=header().split('<div class="promo">')[0];document.body.classList.toggle('expanded',all)}
+let slugs=pagekeys.map(k=>db.routes[k].split('/').pop()),indexOf=a=>slugs.indexOf(a?.getAttribute('href')?.split('/').pop()),jump=n=>`data-k="${n}"`,wrap=(s,cl='',extra=false)=>`<div class="kf ${cl}" ${extra?'data-extra':''}>${s}</div>`,put=(el,where,s,cl='',extra=false)=>el?.insertAdjacentHTML(where,wrap(s,cl,extra)),bar=()=>{$('#bar').innerHTML=header().split('<div class="promo">')[0]+Epanel();document.body.classList.toggle('expanded',all)}
 const orig=(slug)=>db.details[slug]||{}
 for(let n=8;n<slugs.length;n++){let d=orig(slugs[n]);products[n]=[d.name||slugs[n],100+n,d.price,'','',''+slugs[n]]}
 function initPictures(){let catalogDoc=new DOMParser().parseFromString(blobify(db.pages.catalog.body),'text/html')
@@ -383,12 +648,16 @@ bar()
 let key=page=='product'?pagekeys[id]:page=='catalog'?catkeys[category]:'home'
 let data=db.pages[key];activeKey=key;$('#native').textContent=blobify(data.head);$('#root').innerHTML=blobify(data.body)
 if(page=='buy')$('main').innerHTML='<div></div>'
-articleStop?.();if(page=='article')$('main').innerHTML=articleHTML()
+articleStop?.();if(page=='article'){$('main').innerHTML=articleHTML();Earticle();Ehighlight()}else if(Object.hasOwn(Eroutes,page))$('main').innerHTML=Epage()
 enhance();if(page=='article')setupArticle();countCart();document.body.classList.toggle('is-catalog',page=='catalog')
-document.title='Daigo · '+(page=='product'?products[id][0]:pages[page])
+document.title='Daigo · '+(page=='product'?products[id][0]:Eroutes[page]||pages[page])
 }
 function route(){
-modal.close();let [k,num]=location.hash.slice(1).split('/');page=['home','catalog','product','buy','article'].includes(k)?k:'home';id=(page=='product'||page=='buy')&&products[+num]?+num:0;category=page=='catalog'&&catkeys[+num]?+num:0;kind=0;pack=0;more=false;filter.clear();render();scrollTo(0,0)
+modal.close();let [k,num]=location.hash.slice(1).split('?')[0].split('/');const prev=page
+if(page==='article')Epos=Eanchor()
+if(k==='article'||Object.hasOwn(Eroutes,k))Epick()
+Erole=Object.hasOwn(Ea,num)?num:'author'
+page=Object.hasOwn(Eroutes,k)?k:['home','catalog','product','buy','article'].includes(k)?k:'home';id=(page=='product'||page=='buy')&&products[+num]?+num:0;category=page=='catalog'&&catkeys[+num]?+num:0;kind=0;pack=0;more=false;filter.clear();render();scrollTo(0,0);if(page==='article'&&(Object.hasOwn(Eroutes,prev)||prev==='article'))Erestore(Epos);if(Eanswers){Eanswers=false;$('[data-ef=ask]')?.scrollIntoView({block:'center'})}
 }
 function refresh(){let anchor=document.elementFromPoint(innerWidth/2,innerHeight/2)?.closest("article,section,footer,main h1");let old=anchor?.getBoundingClientRect().top;bar();let d=$('.explain'),open=d.open;d.outerHTML=explain();$('.explain').open=open;if(page=='catalog')updateGrid();if(page=='buy'){render();$('.explain').open=open}else if(scrollY>250&&anchor?.offsetWidth)scrollBy(0,anchor.getBoundingClientRect().top-old)}
 function addItem(i){if(!products[i])return;let j=page=='product'&&i==id?pack:0,o=cart.find(x=>x.i==i&&x.j==j);if(o)o.qty++;else cart.push({i,j,qty:1});countCart();basket()}
@@ -463,7 +732,7 @@ case 'result':{let ns=sets[Math.floor(i/1000000)].filter(n=>products[n][2]<=i%10
 }})
 document.addEventListener('submit',e=>{e.preventDefault();show('Форма заполнена','<p>Демонстрация завершена. Данные не сохранены, звонок не заказан.</p>'+btn('Закрыть','close'))})
 modal.addEventListener('click',e=>{if(e.target===modal&&e.clientX<modal.getBoundingClientRect().left)modal.close()})
-window.addEventListener('hashchange',navigate);await navigate()
+if('scrollRestoration' in history)history.scrollRestoration='manual';window.addEventListener('hashchange',navigate);await navigate()
 
 
 
